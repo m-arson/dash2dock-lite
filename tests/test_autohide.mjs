@@ -184,4 +184,126 @@ assert.equal(pending.size, 0, 'disabling cancels a pending menu-state overlap ch
 menuDock._debounceCheckHide();
 assert.equal(pending.size, 0, 'a late menu close signal cannot restart checks after shutdown');
 extension.autohide_dodge = true;
+
+// Scoped dwell span and focused-window activity prevent accidental edge reveals.
+{
+  actors = [];
+  let focusUserTime = 100;
+  context.global.display = {focus_window: {get_user_time: () => focusUserTime}};
+  const scoped = makeAutoHide();
+  flushChecks();
+  scoped.dock._monitor = {index: 0, x: 0, y: 0, width: 1920, height: 1080};
+  scoped.dock.isVertical = () => false;
+  scoped.dock._position = 'bottom';
+  scoped.dock._hidden = true;
+  scoped.dock.shown = false;
+  scoped.dock.dwell = {x: 600, y: 1078, width: 720, height: 2};
+  scoped._shown = false;
+
+  // Outside centered dock dwell span (e.g. bottom-right scrollbar at x=1800)
+  pointer = [1800, 1079];
+  scoped._onEnterEvent();
+  flushChecks();
+  assert.equal(scoped.dock.shown, false, 'bottom edge outside dock dwell span never reveals');
+
+  // Inside dwell span, but user clicks/types in active window before dwell fires
+  pointer = [960, 1079];
+  scoped._onEnterEvent();
+  focusUserTime = 250;
+  flushChecks();
+  assert.equal(scoped.dock.shown, false, 'active window interaction cancels pending edge reveal');
+
+  // Deliberate edge dwell inside dock span without window interaction reveals
+  scoped._onEnterEvent();
+  flushChecks();
+  assert.equal(scoped.dock.shown, true, 'deliberate edge dwell inside dock span reveals');
+  scoped.disable();
+  delete context.global.display;
+}
+
+// Holding left mouse button (e.g. drag-selecting text to the screen edge) must
+// not trigger edge dwell, software pressure, or native pressure barrier reveals.
+{
+  const BUTTON1_MASK = 1 << 8;
+  actors = [];
+  let triggerCallback = null;
+  context.Clutter = {ModifierType: {BUTTON1_MASK}};
+  context.Layout = {
+    PressureBarrier: class {
+      connect(signal, cb) { if (signal === 'trigger') triggerCallback = cb; }
+      addBarrier() {}
+      removeBarrier() {}
+      destroy() {}
+    },
+  };
+  context.Meta.Barrier = class { destroy() {} };
+  context.Meta.BarrierDirection = {POSITIVE_X: 1, NEGATIVE_X: 2, POSITIVE_Y: 4, NEGATIVE_Y: 8};
+  context.Shell = {ActionMode: {NORMAL: 1, OVERVIEW: 2}};
+  context.global.backend = {};
+
+  const dragging = makeAutoHide();
+  flushChecks();
+  dragging.dock._monitor = {index: 0, x: 0, y: 0, width: 1920, height: 1080, inFullscreen: false};
+  dragging.dock.isVertical = () => false;
+  dragging.dock._position = 'bottom';
+  dragging.dock._hidden = true;
+  dragging.dock.shown = false;
+  dragging.dock.dwell = {x: 600, y: 1078, width: 720, height: 2};
+  dragging._shown = false;
+  extension.pressure_sense = false;
+
+  // Enter edge while already holding left click (via pointer modifiers)
+  pointer = [960, 1079, BUTTON1_MASK];
+  dragging._onEnterEvent();
+  flushChecks();
+  assert.equal(dragging.dock.shown, false, 'entering edge while holding left click does not reveal');
+
+  // Enter edge while holding left click (via event state even if pointer omits mods)
+  pointer = [960, 1079, 0];
+  dragging._onEnterEvent(null, {get_state: () => BUTTON1_MASK});
+  flushChecks();
+  assert.equal(dragging.dock.shown, false, 'event BUTTON1_MASK blocks edge reveal');
+
+  // Enter edge cleanly, then press left click before dwell delay completes
+  pointer = [960, 1079, 0];
+  dragging._onEnterEvent();
+  pointer = [960, 1079, BUTTON1_MASK];
+  flushChecks();
+  assert.equal(dragging.dock.shown, false, 'pressing left click during edge dwell cancels reveal');
+
+  // Native pressure barrier trigger while holding left click is ignored
+  extension.pressure_sense = true;
+  dragging._syncPressureBarrier();
+  assert.equal(typeof triggerCallback, 'function', 'native pressure barrier registers trigger');
+  pointer = [960, 1079, BUTTON1_MASK];
+  triggerCallback();
+  assert.equal(dragging.dock.shown, false, 'pressure barrier trigger while holding left click does not reveal');
+
+  // Releasing left click allows native pressure barrier to reveal
+  pointer = [960, 1079, 0];
+  triggerCallback();
+  assert.equal(dragging.dock.shown, true, 'pressure barrier trigger without left click reveals');
+
+  // Software pressure fallback ignores motion while holding left click
+  dragging._shown = false;
+  dragging.dock.shown = false;
+  dragging._destroyPressureBarrier();
+  pointer = [960, 1079, BUTTON1_MASK];
+  for (let i = 0; i < 100; i++) dragging._onMotionEvent(null, {get_state: () => BUTTON1_MASK});
+  assert.equal(dragging.dock.shown, false, 'software pressure motion while holding left click does not reveal');
+
+  pointer = [960, 1079, 0];
+  for (let i = 0; i < 100; i++) dragging._onMotionEvent();
+  assert.equal(dragging.dock.shown, true, 'software pressure motion without left click reveals');
+
+  dragging.disable();
+  extension.pressure_sense = false;
+  delete context.Clutter;
+  delete context.Layout;
+  delete context.Meta.Barrier;
+  delete context.Meta.BarrierDirection;
+  delete context.Shell;
+  delete context.global.backend;
+}
+
 console.log('Autohide regression tests passed');

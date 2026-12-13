@@ -173,6 +173,19 @@ const outsideRearms = endRearms;
 for (let i = 0; i < 100; i++) animator.animate(16);
 assert.equal(endRearms, outsideRearms, 'resting icons remain idle');
 
+// Brief accidental hover across the dock (< 110ms) keeps icons at rest without
+// jumping or magnifying, while tracking nearestIcon for immediate scroll/click.
+within = true;
+for (let i = 0; i < 5; i++) animator.animate(16);
+assert.equal(dock._nearestIcon, icon, 'nearest icon is still tracked immediately');
+assert.equal(animator._renderers[0].scale_x, 1, 'accidental sub-110ms graze does not magnify icons');
+assert.equal(icon._icon.translation_y, 0, 'accidental sub-110ms graze does not rise icons');
+within = false;
+animator.animate(16);
+assert.equal(animator._hoverDwell, 0, 'leaving resets hover dwell accumulator');
+assert.equal(animator._hoverZoomActive, false);
+assert.equal(pointerWatchStates.at(-1), false, 'aborted graze leaves no pointer watch');
+
 // A thumbnail chooser can extend far beyond the dock, especially on a
 // vertical edge. The real pointer must reach the ownership helper while the
 // visual hover follows the source icon instead of the distant thumbnail.

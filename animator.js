@@ -19,6 +19,7 @@ const ANIM_ICON_RAISE = 0.5;
 const ANIM_ICON_SCALE = 1.5;
 const ANIM_ICON_HIT_AREA = 2.5;
 const ANIMATE_CACHE_LOOKUP = 4;
+const HOVER_ZOOM_DELAY = 110;
 
 const DOT_CANVAS_SIZE = 96;
 
@@ -27,6 +28,8 @@ export let Animator = class {
     if (this._enabled) return;
     this._enabled = true;
     this._bounceTargets = new Map();
+    this._hoverDwell = 0;
+    this._hoverZoomActive = false;
     if (!this._renderers) {
       this._renderers = [];
       this._dots = [];
@@ -48,6 +51,8 @@ export let Animator = class {
     this._target = null;
     this._dwellIcon = null;
     this._dwellTick = 0;
+    this._hoverDwell = 0;
+    this._hoverZoomActive = false;
     this._bms = null;
     this._blur_effects = null;
     this._bmsLayout = null;
@@ -183,7 +188,27 @@ export let Animator = class {
       isWithin = false;
     }
 
-    let animated = isWithin;
+    let noAnimation = !dock.extension.animate_icons_unmute;
+    if (dock._dragging) {
+      noAnimation = true;
+      isWithin = true;
+    }
+
+    if (!isWithin || noAnimation || dock._hidden) {
+      this._hoverDwell = 0;
+      this._hoverZoomActive = false;
+    } else if (simulation || holdPopup) {
+      this._hoverDwell = HOVER_ZOOM_DELAY;
+      this._hoverZoomActive = true;
+    } else if (!this._hoverZoomActive) {
+      this._hoverDwell += dt;
+      if (this._hoverDwell >= HOVER_ZOOM_DELAY) {
+        this._hoverZoomActive = true;
+      }
+    }
+
+    let zoomReady = this._hoverZoomActive && !noAnimation;
+    let animated = isWithin && zoomReady;
     dock.animated = animated;
 
     let animateIcons = dock._icons.filter(icon => icon._icon);
@@ -242,17 +267,12 @@ export let Animator = class {
       prevIcon = icon;
     });
 
-    let noAnimation = !dock.extension.animate_icons_unmute;
-    if (dock._dragging) {
-      noAnimation = true;
-      isWithin = true;
-    }
     if ((!simulation && !isWithin) || noAnimation) {
       nearestIcon = null;
     }
     dock._nearestIcon = nearestIcon;
 
-    let didScale = false;
+    let didScale = isWithin && !noAnimation && !dock._hidden && !this._hoverZoomActive;
     let didBounce = false;
 
     //------------------------
@@ -308,7 +328,7 @@ export let Animator = class {
 
       //! _p replace with a more descriptive variable name
       icon._p = 0;
-      if (dx * dx < threshold * threshold && nearestIcon) {
+      if (zoomReady && dx * dx < threshold * threshold && nearestIcon) {
         let adx = Math.abs(dx);
         let p = 1.0 - adx / threshold;
         // let fp = p * 0.6 * (1 + magnify);
@@ -391,7 +411,7 @@ export let Animator = class {
     // re-center to hovered icon
     dock._hoveredIcon = hoveredIcon;
     let TRANSLATE_COEF = 24;
-    if (nearestIcon) {
+    if (zoomReady && nearestIcon) {
       if (magnify > 0) nearestIcon._targetScale += 0.1;
       let adjust = nearestIcon._translate / 2;
       animateIcons.forEach((icon) => {
@@ -1027,6 +1047,31 @@ export let Animator = class {
         }
       }
 
+      if (dock.dwell && !dock.extension.panel_mode &&
+          dock._background.width > 0 && dock._background.height > 0) {
+        const dwellMargin = 8 * scaleFactor;
+        if (vertical) {
+          const minY = dock._monitor.y;
+          const maxY = dock._monitor.y + dock._monitor.height;
+          const top = Math.max(minY, dock._background.y + dock.y - dwellMargin);
+          const bottom = Math.min(maxY, dock._background.y + dock.y + dock._background.height + dwellMargin);
+          if (bottom > top) {
+            dock.dwell.y = top;
+            dock.dwell.height = bottom - top;
+          }
+        } else {
+          const minX = dock._monitor.x;
+          const maxX = dock._monitor.x + dock._monitor.width;
+          const left = Math.max(minX, dock._background.x + dock.x - dwellMargin);
+          const right = Math.min(maxX, dock._background.x + dock.x + dock._background.width + dwellMargin);
+          if (right > left) {
+            dock.dwell.x = left;
+            dock.dwell.width = right - left;
+          }
+        }
+      }
+      dock.autohider?._syncPressureBarrier?.();
+
       dock._updateTransparenies();
     }
 
@@ -1060,6 +1105,8 @@ export let Animator = class {
     }
     this._dwellIcon = null;
     this._dwellTick = 0;
+    this._hoverDwell = 0;
+    this._hoverZoomActive = false;
   }
 
   _finishBounce(appwell, reset = true) {

@@ -1,6 +1,9 @@
 'use strict';
 
+import Clutter from 'gi://Clutter';
 import Meta from 'gi://Meta';
+import Shell from 'gi://Shell';
+import * as Layout from 'resource:///org/gnome/shell/ui/layout.js';
 
 import { DockPosition } from './dock.js';
 import {
@@ -11,7 +14,9 @@ import {
 } from './utils.js';
 
 const DEBOUNCE_HIDE_TIMEOUT = 120;
+const EDGE_REVEAL_DELAY = 220;
 const PRESSURE_SENSE_DISTANCE = 40;
+const PRESSURE_BARRIER_TIMEOUT = 1000;
 
 // some codes lifted from dash-to-dock intellihide
 const handledWindowTypes = [
@@ -41,6 +46,8 @@ export let AutoHide = class {
 
   disable() {
     if (!this._enabled) return;
+    this._cancelEdgeReveal();
+    this._destroyPressureBarrier();
     if (this.extension._hiTimer) {
       this.extension._hiTimer.cancel(this._animationSeq);
       this._animationSeq = null;
@@ -73,18 +80,197 @@ export let AutoHide = class {
     return scaleFactor;
   }
 
-  _onMotionEvent() {
+  _currentPointer() {
+    let pointer = global.get_pointer?.();
+    if (this.extension?.simulated_pointer) {
+      pointer = [...this.extension.simulated_pointer];
+    }
+    return pointer;
+  }
+
+  _isPrimaryButtonPressed(event) {
+    const mask = typeof Clutter !== 'undefined' && Clutter?.ModifierType?.BUTTON1_MASK
+      ? Clutter.ModifierType.BUTTON1_MASK
+      : (1 << 8);
+    const eventState = event?.get_state?.();
+    if (Number.isFinite(eventState) && (eventState & mask)) {
+      return true;
+    }
+    const pointer = this._currentPointer();
+    const mods = Array.isArray(pointer) ? pointer[2] : 0;
+    return Number.isFinite(mods) && Boolean(mods & mask);
+  }
+
+  _focusWindowUserTime() {
+    const win = global.display?.focus_window ?? global.display?.get_focus_window?.();
+    const time = win?.get_user_time?.() ?? win?.user_time;
+    return Number.isFinite(time) ? time : null;
+  }
+
+  _isPointerAtEdge(pointer = this._currentPointer()) {
+    const monitor = this.dock?._monitor;
+    if (!monitor || !Array.isArray(pointer)) return false;
+    const [px, py] = pointer;
+    const sw = monitor.width;
+    const sh = monitor.height;
+    if (px < monitor.x || px >= monitor.x + sw ||
+        py < monitor.y || py >= monitor.y + sh) {
+      return false;
+    }
+    const scale = this._getScaleFactor();
+    const edgePad = 4 * scale;
+    const dwell = this.dock.dwell;
+    if (this.dock.isVertical()) {
+      if (dwell && dwell.height > 0 && Number.isFinite(dwell.y)) {
+        if (py < dwell.y || py >= dwell.y + dwell.height) return false;
+      }
+      return (this.dock._position == DockPosition.RIGHT && px > monitor.x + sw - edgePad) ||
+        (this.dock._position == DockPosition.LEFT && px < monitor.x + edgePad);
+    }
+    if (dwell && dwell.width > 0 && Number.isFinite(dwell.x)) {
+      if (px < dwell.x || px >= dwell.x + dwell.width) return false;
+    }
+    return (this.dock._position == DockPosition.BOTTOM && py + edgePad > monitor.y + sh) ||
+      (this.dock._position == DockPosition.TOP && py < monitor.y + edgePad);
+  }
+
+  _cancelEdgeReveal() {
+    if (this._revealSeq) {
+      const timer = this.extension?._hiTimer ?? this.extension?._loTimer;
+      timer?.cancel(this._revealSeq);
+      this._revealSeq = null;
+    }
+    this._revealUserTime = null;
+  }
+
+  _canUseNativePressure() {
+    return typeof Layout !== 'undefined' && !!Layout?.PressureBarrier &&
+      !!Meta?.Barrier && !!Meta?.BarrierDirection &&
+      typeof Shell !== 'undefined' && !!Shell?.ActionMode &&
+      !!global?.backend;
+  }
+
+  _destroyPressureBarrier() {
+    if (this._barrier) {
+      try {
+        this._pressureBarrier?.removeBarrier?.(this._barrier);
+      } catch {}
+      try {
+        this._barrier.destroy();
+      } catch {}
+      this._barrier = null;
+    }
+    if (this._pressureBarrier) {
+      try {
+        this._pressureBarrier.destroy();
+      } catch {}
+      this._pressureBarrier = null;
+    }
+    this._barrierGeometry = null;
+  }
+
+  _syncPressureBarrier() {
+    if (!this._enabled || this._shown || !this.dock?._hidden ||
+        this.dock._destroyed || !this.dock._monitor ||
+        this.dock._monitor.inFullscreen || !this.extension?.pressure_sense ||
+        !this._canUseNativePressure()) {
+      this._destroyPressureBarrier();
+      return;
+    }
+    const monitor = this.dock._monitor;
+    const dwell = this.dock.dwell;
+    const sensitivity = Math.max(0, Math.min(1,
+      Number(this.extension.pressure_sense_sensitivity ?? 0.4)));
+    const threshold = Math.round(40 + (1 - sensitivity) * 140);
+    let x1, x2, y1, y2, directions;
+    if (this.dock.isVertical()) {
+      const startY = dwell && dwell.height > 2
+        ? Math.max(monitor.y + 1, Math.round(dwell.y))
+        : monitor.y + 1;
+      const endY = dwell && dwell.height > 2
+        ? Math.min(monitor.y + monitor.height - 1, Math.round(dwell.y + dwell.height))
+        : monitor.y + monitor.height - 1;
+      if (endY <= startY) {
+        this._destroyPressureBarrier();
+        return;
+      }
+      y1 = startY;
+      y2 = endY;
+      if (this.dock._position == DockPosition.LEFT) {
+        x1 = x2 = monitor.x;
+        directions = Meta.BarrierDirection.POSITIVE_X;
+      } else {
+        x1 = x2 = monitor.x + monitor.width;
+        directions = Meta.BarrierDirection.NEGATIVE_X;
+      }
+    } else {
+      const startX = dwell && dwell.width > 2
+        ? Math.max(monitor.x + 1, Math.round(dwell.x))
+        : monitor.x + 1;
+      const endX = dwell && dwell.width > 2
+        ? Math.min(monitor.x + monitor.width - 1, Math.round(dwell.x + dwell.width))
+        : monitor.x + monitor.width - 1;
+      if (endX <= startX) {
+        this._destroyPressureBarrier();
+        return;
+      }
+      x1 = startX;
+      x2 = endX;
+      if (this.dock._position == DockPosition.TOP) {
+        y1 = y2 = monitor.y;
+        directions = Meta.BarrierDirection.POSITIVE_Y;
+      } else {
+        y1 = y2 = monitor.y + monitor.height;
+        directions = Meta.BarrierDirection.NEGATIVE_Y;
+      }
+    }
+    const geometry = `${x1},${y1},${x2},${y2},${directions},${threshold}`;
+    if (this._barrier && this._pressureBarrier && this._barrierGeometry === geometry) {
+      return;
+    }
+    this._destroyPressureBarrier();
+    try {
+      this._pressureBarrier = new Layout.PressureBarrier(
+        threshold,
+        PRESSURE_BARRIER_TIMEOUT,
+        Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW
+      );
+      this._pressureBarrier.connect('trigger', () => {
+        if (!this._enabled || this.dock._destroyed || !this.dock._monitor ||
+            (this.dock._monitor.inFullscreen && !this.extension._inOverview) ||
+            this._isPrimaryButtonPressed()) {
+          return;
+        }
+        this.show();
+      });
+      this._barrier = new Meta.Barrier({
+        backend: global.backend,
+        x1, y1, x2, y2,
+        directions,
+      });
+      this._pressureBarrier.addBarrier(this._barrier);
+      this._barrierGeometry = geometry;
+    } catch {
+      this._destroyPressureBarrier();
+    }
+  }
+
+  _onMotionEvent(_actor, event) {
     if (!this._enabled || !this.dock._monitor) return;
     if (this.extension.pressure_sense && !this._shown) {
-      let monitor = this.dock._monitor;
-      let pointer = global.get_pointer();
-      if (this.extension.simulated_pointer) {
-        pointer = [...this.extension.simulated_pointer];
+      if (this._barrier) return;
+      if (this._isPrimaryButtonPressed(event)) {
+        this._dwell = 0;
+        this.last_pointer = null;
+        return;
       }
+      let monitor = this.dock._monitor;
+      let pointer = this._currentPointer();
 
       let sw = monitor.width;
       let sh = monitor.height;
-      if (pointer[0] < monitor.x || pointer[0] >= monitor.x + sw ||
+      if (!Array.isArray(pointer) ||
+          pointer[0] < monitor.x || pointer[0] >= monitor.x + sw ||
           pointer[1] < monitor.y || pointer[1] >= monitor.y + sh) {
         this._dwell = 0;
         this.last_pointer = null;
@@ -105,41 +291,13 @@ export let AutoHide = class {
       let dwell_count =
         80 - 60 * (this.extension.pressure_sense_sensitivity || 0);
 
-      if (this.dock.isVertical()) {
-        if (
-          // right
-          (this.dock._position == DockPosition.RIGHT &&
-            dy < area &&
-            pointer[0] > monitor.x + sw - 4) ||
-          // left
-          (this.dock._position == DockPosition.LEFT &&
-            dy < area &&
-            pointer[0] < monitor.x + 4)
-        ) {
-          this._dwell++;
-        } else {
-          this._dwell = 0;
-          this.last_pointer = pointer;
-        }
+      const alongAxisUnderLimit = this.dock.isVertical() ? dy < area : dx < area;
+      if (alongAxisUnderLimit && this._isPointerAtEdge(pointer)) {
+        this._dwell++;
       } else {
-        if (
-          // bottom
-          (this.dock._position == DockPosition.BOTTOM &&
-            dx < area &&
-            pointer[1] + 4 > monitor.y + sh) ||
-          // top
-          (this.dock._position == DockPosition.TOP &&
-            dx < area &&
-            pointer[1] < monitor.y + 4)
-        ) {
-          this._dwell++;
-        } else {
-          this._dwell = 0;
-          this.last_pointer = pointer;
-        }
+        this._dwell = 0;
+        this.last_pointer = pointer;
       }
-
-      // console.log(`${this._dwell} ${dwell_count} ${this.extension.pressure_sense_sensitivity}`);
 
       if (this._dwell > dwell_count) {
         this.show();
@@ -147,13 +305,47 @@ export let AutoHide = class {
     }
   }
 
-  _onEnterEvent() {
-    if (this._enabled && !this.extension.pressure_sense) {
-      this.show();
+  _onEnterEvent(_actor, event) {
+    if (!this._enabled || this.extension.pressure_sense) return;
+    if (this._shown && !this.dock._hidden) return;
+    if (this._isPrimaryButtonPressed(event)) {
+      this._cancelEdgeReveal();
+      return;
     }
+    const timer = this.extension?._hiTimer ?? this.extension?._loTimer;
+    if (!timer?.runDebounced) {
+      this.show();
+      return;
+    }
+    if (this._revealSeq) return;
+    this._revealUserTime = this._focusWindowUserTime();
+    this._revealSeq = timer.runDebounced(
+      () => {
+        const expectedUserTime = this._revealUserTime;
+        this._revealSeq = null;
+        this._revealUserTime = null;
+        if (!this._enabled || this.extension.pressure_sense ||
+            this.dock._destroyed || !this.dock._monitor) {
+          return;
+        }
+        if (this._isPrimaryButtonPressed()) {
+          return;
+        }
+        const currentUserTime = this._focusWindowUserTime();
+        if (expectedUserTime !== null && currentUserTime !== null &&
+            currentUserTime !== expectedUserTime) {
+          return;
+        }
+        if (!this._isPointerAtEdge()) return;
+        this.show();
+      },
+      EDGE_REVEAL_DELAY,
+      'debounceEdgeReveal'
+    );
   }
 
   _onLeaveEvent() {
+    this._cancelEdgeReveal();
     if (this._enabled && this._shown) {
       this._dwell = 0;
       this._debounceCheckHide();
@@ -169,6 +361,8 @@ export let AutoHide = class {
   }
 
   show() {
+    this._cancelEdgeReveal();
+    this._destroyPressureBarrier();
     if (this.dock._destroyed || !this.dock._monitor ||
         (this._enabled && this.dock._monitor.inFullscreen && !this.extension._inOverview)) {
       return;
@@ -181,10 +375,12 @@ export let AutoHide = class {
 
   hide() {
     if (!this._enabled || this.dock._destroyed) return;
+    this._cancelEdgeReveal();
     this._dwell = 0;
     this.frameDelay = 10;
     this._shown = false;
     this.dock.slideOut();
+    this._syncPressureBarrier();
   }
 
   _track(window) {

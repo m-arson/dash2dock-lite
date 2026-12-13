@@ -10,7 +10,7 @@ This personal fork is updated around my preferred dock configuration, saved in [
 
 ## Overview
 
-An animated GNOME desktop dock with magnification, autohide, window previews, and all four screen-edge positions. Current extension version: **118**. See the [changelog](CHANGELOG.md) for release details.
+An animated GNOME desktop dock with magnification, autohide, window previews, and all four screen-edge positions. Current extension version: **119**. See the [changelog](CHANGELOG.md) for release details.
 
 Version 110 fixes startup on GNOME 51, which removed the Shell pointer-watcher module used by earlier versions. Pointer watching is now bundled with the extension.
 
@@ -19,6 +19,8 @@ Version 116 restores window thumbnails on GNOME 51 after removal of St widgets' 
 Version 117 also keeps the source icon zoomed while its right-click app-actions menu is open. Closing the menu returns to normal pointer hover; stationary menus let the animation timer settle.
 
 Version 118 brings nonmodal behavior to right-click app menus, matching the window thumbnail chooser: hovering another dock icon or moving away dismisses the menu, outside clicks are delivered without being swallowed, and icons stay zoomed while browsing without forcing a menu choice.
+
+Version 119 adds a hover/focus close (`×`) button on window preview thumbnails (keeping the chooser open when sibling windows remain and activating the window if a close-confirmation dialog opens) and reduces accidental dock triggers by scoping edge reveal to the dock's span with a 220ms dwell delay (plus native Mutter pressure barriers when Pressure Sense is enabled), tightening resting hover bounds to the dock background, and adding a 110ms hover dwell before icons magnify and rise.
 
 The saved personal settings use one thin running dash per window, up to four: left of the icon on a left dock, below it on a bottom dock, and correspondingly on the top or right edge for those positions. Choose **Running Indicator Style > Dashes** and **Running Indicator Size > Small** for window counts with half the normal dash thickness; the singular **Dash** style always shows one marker regardless of window count. A separate red circular notification badge sits at the icon's top-right, with centered white numbers for the app's notifications in GNOME's notification list. **Notification Badge Size > Small** is 2.25 times its version 114 diameter (three-quarters of Large), making the count easier to read. The badge stays circular for multiple digits; counts above 99 show **99+**, and zero notifications hide it. Choose **Notification Badge Style > Count** to enable it, or **None** to hide it.
 
@@ -74,7 +76,7 @@ This complete profile targets **GNOME 48 only**, with **277 extension preference
 | --- | --- |
 | Click an app with one window | Focus or restore it. Click again while focused to minimize; clicking from the overview returns to the window. |
 | Click an inactive app with several windows | Focus its most recent eligible unminimized window, or restore one window if all are minimized. |
-| Click the active app with several windows | Open its thumbnail chooser. Select a preview to activate only that window. |
+| Click the active app with several windows | Open its thumbnail chooser. Select a preview to activate only that window, or click its hover/focus `×` button to close it while keeping remaining previews open. |
 | Browse previews | The source icon stays zoomed. Move to another icon or away, click outside, press Escape, or click the source again to dismiss without selecting. Another icon responds to the first click. |
 | Scroll over an app | Cycle through its windows, restoring only the selected window. Hold Ctrl to stay on the current workspace. |
 | Ctrl-click or middle-click | Use GNOME's native new-window action. |

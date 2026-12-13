@@ -1655,20 +1655,24 @@ export let Dock = GObject.registerClass(
       this._scaledDown = scaleDown;
 
       // dwell
-      //! add scaleFactor?
-      let dwellHeight = 2;
+      let dwellHeight = 2 * scaleFactor;
+      const dwellMargin = 8 * scaleFactor;
+      const spanLimit = vertical ? this.height : this.width;
+      const span = this.extension.panel_mode
+        ? spanLimit
+        : Math.min(spanLimit, Math.max(iconSize * scaleFactor, (projectedWidth + dwellMargin * 2) * scaleFactor));
       if (vertical) {
         this.dwell.width = dwellHeight;
-        this.dwell.height = this.height;
+        this.dwell.height = span;
         this.dwell.x = m.x;
-        this.dwell.y = this.y;
+        this.dwell.y = this.y + (this.height - span) / 2;
         if (this._position == DockPosition.RIGHT) {
           this.dwell.x = m.x + m.width - dwellHeight;
         }
       } else {
-        this.dwell.width = this.width;
+        this.dwell.width = span;
         this.dwell.height = dwellHeight;
-        this.dwell.x = this.x;
+        this.dwell.x = this.x + (this.width - span) / 2;
         this.dwell.y = this.y + this.height - this.dwell.height;
         if (this._position == DockPosition.TOP) {
           this.dwell.y = this.y;
@@ -1836,13 +1840,20 @@ export let Dock = GObject.registerClass(
       if (this._hidden) {
         return false;
       }
-      let xy = this.struts.get_transformed_position();
-      let wh = [this.struts.width, this.struts.height];
-      if (isInRect([xy[0], xy[1], wh[0], wh[1]], p, 20)) {
-        return true;
-      }
       if ((this._icons ?? []).some(icon => icon._inputRect && isInRect(icon._inputRect, p))) {
         return true;
+      }
+      const bgRect = actorRect(this._background);
+      if (bgRect) {
+        const pad = this.animator?._hoverZoomActive ? 4 * (this._scaleFactor || 1) : 0;
+        return isInRect(bgRect, p, pad);
+      }
+      if (this.struts) {
+        let xy = this.struts.get_transformed_position();
+        let wh = [this.struts.width, this.struts.height];
+        if (isInRect([xy[0], xy[1], wh[0], wh[1]], p, 0)) {
+          return true;
+        }
       }
       return false;
     }
@@ -1948,6 +1959,10 @@ export let Dock = GObject.registerClass(
         });
       }
 
+      if (this.animator) {
+        this.animator._hoverDwell = 0;
+        this.animator._hoverZoomActive = false;
+      }
       this._icons = null;
       this._dragged = null;
       this._lastHoveredIcon = null;
@@ -2006,6 +2021,7 @@ export let Dock = GObject.registerClass(
       this.debounceEndSeq = null;
       this.extension._loTimer?.cancel(this._debounceBeginAnimateSeq);
       this._debounceBeginAnimateSeq = null;
+      this.autohider?._cancelEdgeReveal?.();
       this.extension._loTimer?.cancel(this.autohider?._debounceCheckSeq);
       if (this.autohider) this.autohider._debounceCheckSeq = null;
     }

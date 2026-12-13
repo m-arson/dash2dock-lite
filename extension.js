@@ -745,7 +745,12 @@ export default class Dash2DockLiteExt extends Extension {
           this._updateLayout();
           this.animate();
           break;
-        case 'pressure-sense': {
+        case 'pressure-sense':
+        case 'pressure-sense-sensitivity': {
+          this._autohiders().forEach((autohider) => {
+            autohider?._cancelEdgeReveal?.();
+            autohider?._syncPressureBarrier?.();
+          });
           break;
         }
         case 'downloads-icon':

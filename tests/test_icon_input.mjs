@@ -287,6 +287,28 @@ assert.equal(dragging.icon._inputRect ?? null, null, 'drag setup clears magnifie
 assert.equal(tracked.has(dragging.button), false, 'drag setup releases chrome tracking');
 assert.equal(tracked.has(secondDragged.button), false, 'drag setup releases all chrome tracking');
 
+// Tightened hover bounds use _background (0px pad at rest, 4px while zoomed)
+// instead of triggering 20-30px outside the dock via padded struts.
+{
+  const tight = fixture();
+  tight.dock._background = new Actor({x: 1020, y: 1015, width: 160, height: 50});
+  tight.dock.struts = new Actor({x: 1000, y: 1000, width: 200, height: 80});
+  tight.dock.animator = {_hoverZoomActive: false};
+  tight.dock._scaleFactor = 1;
+  tight.dock._icons = [];
+  assert.equal(tight.dock._isWithinDash([1050, 1012]), false,
+    '3px above unzoomed dock background does not trigger hover');
+  assert.equal(tight.dock._isWithinDash([1017, 1030]), false,
+    '3px left of unzoomed dock background does not trigger hover');
+  assert.equal(tight.dock._isWithinDash([1050, 1030]), true,
+    'pointer inside dock background triggers hover');
+  tight.dock.animator._hoverZoomActive = true;
+  assert.equal(tight.dock._isWithinDash([1050, 1012]), true,
+    'small 4px hysteresis holds active zoom across inter-icon gaps');
+  assert.equal(tight.dock._isWithinDash([1050, 1005]), false,
+    '10px above dock background remains outside even while zoomed');
+}
+
 const shell50 = fixture(loadDock('50.0'));
 const shell50Tracks = tracks;
 shell50.dock._syncIconInput(shell50.icon);

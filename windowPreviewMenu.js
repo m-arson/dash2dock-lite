@@ -246,6 +246,85 @@ export const WindowPreviewMenu = class extends PopupMenu.PopupMenu {
       .filter(window => window && !window.skip_taskbar && !this._removedWindows.has(window));
   }
 
+  _closeButtonAlign() {
+    const layout = Meta.prefs_get_button_layout?.();
+    const closeFn = Meta.ButtonFunction?.CLOSE;
+    const onLeft = closeFn !== undefined &&
+      !!layout?.left_buttons?.includes?.(closeFn) &&
+      !layout?.right_buttons?.includes?.(closeFn);
+    return onLeft
+      ? (Clutter.ActorAlign?.START ?? 1)
+      : (Clutter.ActorAlign?.END ?? 3);
+  }
+
+  _canCloseWindow(window) {
+    if (!window) return false;
+    if (typeof window.can_close === 'function') return !!window.can_close();
+    return typeof window.delete === 'function';
+  }
+
+  _isTransientForWindow(candidate, target) {
+    let parent = candidate?.get_transient_for?.() ?? null;
+    const seen = new Set();
+    while (parent && !seen.has(parent)) {
+      if (parent === target) return true;
+      seen.add(parent);
+      parent = parent.get_transient_for?.() ?? null;
+    }
+    return false;
+  }
+
+  _syncCloseButton(row) {
+    if (!this._rows.has(row.window) || !row.closeButton) return;
+    const canClose = this._canCloseWindow(row.window);
+    row.closeButton.visible = canClose;
+    row.closeButton.reactive = canClose;
+    const focus = global.stage?.get_key_focus?.() ?? null;
+    const revealed = canClose && (!!row.item.hover || !!row.item.active ||
+      !!row.closeButton.hover || !!row.hovered || actorContains(row.item, focus));
+    const opacity = revealed ? 255 : 0;
+    if (row.closeButton.ease) {
+      row.closeButton.remove_all_transitions?.();
+      row.closeButton.ease({
+        opacity,
+        duration: 120,
+        mode: Clutter.AnimationMode?.EASE_OUT_QUAD ?? 1,
+      });
+    } else {
+      row.closeButton.opacity = opacity;
+    }
+  }
+
+  _closeWindow(row) {
+    if (!this.isOpen || !this._rows.has(row.window) || !this._canCloseWindow(row.window)) return;
+    row.closeRequested = true;
+    disconnectAll(row.workspaceConnections);
+    const workspace = row.window.get_workspace?.();
+    if (workspace?.connect) {
+      connect(row.workspaceConnections, workspace, 'window-added', (_ws, win) => {
+        if (!this.isOpen || !row.closeRequested || !this._rows.has(row.window)) return;
+        if (!this._isTransientForWindow(win, row.window)) return;
+        disconnectAll(row.workspaceConnections);
+        const activate = this._onActivate;
+        this.close(animation());
+        activate(row.window);
+      });
+    }
+    const timestamp = global.get_current_time?.() ?? 0;
+    const transients = [];
+    row.window.foreach_transient?.(transient => {
+      if (transient && transient !== row.window) transients.push(transient);
+      return true;
+    });
+    for (const transient of transients.reverse()) {
+      if (typeof transient.delete === 'function' &&
+          (typeof transient.can_close !== 'function' || transient.can_close())) {
+        transient.delete(timestamp);
+      }
+    }
+    row.window.delete?.(timestamp);
+  }
+
   _syncWindows() {
     if (!this._watching || this._destroyed || this._destroying) return;
     const windows = this._windows();
@@ -269,6 +348,13 @@ export const WindowPreviewMenu = class extends PopupMenu.PopupMenu {
       style_class: 'd2dl-window-preview-content',
       x_expand: true,
     });
+    const overlay = new (St.Widget ?? St.Bin)({
+      ...(Clutter.BinLayout ? {layout_manager: new Clutter.BinLayout()} : {}),
+      style_class: 'd2dl-window-preview-overlay',
+      width: this._thumbnailWidth,
+      height: this._thumbnailHeight,
+      x_align: Clutter.ActorAlign.CENTER,
+    });
     const frame = new St.Bin({
       style_class: 'd2dl-window-preview-thumbnail',
       width: this._thumbnailWidth,
@@ -277,6 +363,25 @@ export const WindowPreviewMenu = class extends PopupMenu.PopupMenu {
       reactive: false,
       clip_to_allocation: true,
     });
+    const closeIcon = new St.Icon({
+      icon_name: 'window-close-symbolic',
+      icon_size: 14,
+    });
+    const closeButton = new (St.Button ?? St.Bin)({
+      style_class: 'window-close d2dl-window-preview-close',
+      x_expand: true,
+      y_expand: true,
+      x_align: this._closeButtonAlign(),
+      y_align: Clutter.ActorAlign?.START ?? 1,
+      reactive: true,
+      can_focus: true,
+      track_hover: true,
+      opacity: 0,
+    });
+    if (closeButton.set_child) closeButton.set_child(closeIcon);
+    else closeButton.add_child(closeIcon);
+    overlay.add_child(frame);
+    overlay.add_child(closeButton);
     const label = new St.Label({
       style_class: 'd2dl-window-preview-title',
       width: this._thumbnailWidth,
@@ -284,25 +389,79 @@ export const WindowPreviewMenu = class extends PopupMenu.PopupMenu {
     });
     label.clutter_text.ellipsize = Pango.EllipsizeMode.END;
     label.clutter_text.single_line_mode = true;
-    content.add_child(frame);
+    content.add_child(overlay);
     content.add_child(label);
     item.add_child(content);
     item.label_actor = label;
 
-    const row = {window, item, frame, label, connections: [], sourceConnections: [],
-      source: null, preview: null, clone: null};
+    const row = {window, item, overlay, frame, closeButton, label,
+      connections: [], sourceConnections: [], workspaceConnections: [],
+      source: null, preview: null, clone: null, hovered: false, closeRequested: false};
     this._rows.set(window, row);
     this._updateTitle(row);
+    this._syncCloseButton(row);
+
+    if (item._clickGesture?.connect) {
+      item._clickGesture.connect('may-recognize', () => {
+        if (!closeButton.visible) return true;
+        const coords = item._clickGesture.get_coords_abs?.();
+        if (coords && pointInActor(closeButton, coords.x, coords.y)) return false;
+        return !closeButton.hover;
+      });
+    }
+    const nativeActivate = item.activate?.bind(item);
+    if (nativeActivate) {
+      item.activate = event => {
+        const target = event ? (global.stage?.get_event_actor?.(event) ?? event.get_source?.()) : null;
+        if (closeButton.hover || actorContains(closeButton, target)) return;
+        nativeActivate(event);
+      };
+    }
+    closeButton.connect('clicked', () => this._closeWindow(row));
 
     // Connect before PopupMenu's own itemActivated handler. Closing releases
     // every preview immediately, including this item's signal handlers.
-    item.connect('activate', () => {
+    item.connect('activate', (_item, event) => {
       if (!this.isOpen || !this._rows.has(window)) return;
+      const target = event ? (global.stage?.get_event_actor?.(event) ?? event.get_source?.()) : null;
+      if (actorContains(closeButton, target)) return;
       const activate = this._onActivate;
       this.close(animation());
       activate(window);
     });
-    item.connect('key-focus-in', () => this._ensureVisible(item));
+    item.connect('notify::hover', () => this._syncCloseButton(row));
+    item.connect('notify::active', () => this._syncCloseButton(row));
+    item.connect('enter-event', () => {
+      row.hovered = true;
+      this._syncCloseButton(row);
+      return Clutter.EVENT_PROPAGATE;
+    });
+    item.connect('leave-event', (_actor, event) => {
+      row.hovered = actorContains(item, event?.get_related?.());
+      this._syncCloseButton(row);
+      return Clutter.EVENT_PROPAGATE;
+    });
+    item.connect('key-focus-in', () => {
+      this._ensureVisible(item);
+      this._syncCloseButton(row);
+    });
+    item.connect('key-focus-out', () => this._syncCloseButton(row));
+    closeButton.connect('notify::hover', () => this._syncCloseButton(row));
+    closeButton.connect('enter-event', () => {
+      row.hovered = true;
+      this._syncCloseButton(row);
+      return Clutter.EVENT_PROPAGATE;
+    });
+    closeButton.connect('leave-event', (_actor, event) => {
+      row.hovered = actorContains(item, event?.get_related?.());
+      this._syncCloseButton(row);
+      return Clutter.EVENT_PROPAGATE;
+    });
+    closeButton.connect('key-focus-in', () => {
+      this._ensureVisible(item);
+      this._syncCloseButton(row);
+    });
+    closeButton.connect('key-focus-out', () => this._syncCloseButton(row));
     this.addMenuItem(item);
 
     connect(row.connections, window, 'notify::title', () => this._updateTitle(row));
@@ -434,6 +593,8 @@ export const WindowPreviewMenu = class extends PopupMenu.PopupMenu {
 
   _removeRow(row) {
     if (!this._rows.delete(row.window)) return;
+    row.closeRequested = false;
+    disconnectAll(row.workspaceConnections);
     disconnectAll(row.connections);
     disconnectAll(row.sourceConnections);
     this._clearPreview(row);

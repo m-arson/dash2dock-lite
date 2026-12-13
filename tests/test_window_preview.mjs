@@ -64,6 +64,7 @@ class Actor extends Signals {
   set_style(style) { this.style = style; }
   add_style_class_name() {}
   queue_relayout() { this.relayouts = (this.relayouts ?? 0) + 1; }
+  activate(event) { this.emit('activate', event); }
   hide() { this.visible = false; }
   destroy() {
     assert.equal(this.destroyCount++, 0, 'an actor is never destroyed twice');
@@ -157,7 +158,9 @@ const Main = {
   pushModal() { assert.fail('a preview never grabs stage input or forces keyboard focus'); },
 };
 const Clutter = {
-  Clone, EVENT_PROPAGATE: 'propagate', EVENT_STOP: 'stop', ActorAlign: {CENTER: 'center'},
+  Clone, BinLayout: class {}, EVENT_PROPAGATE: 'propagate', EVENT_STOP: 'stop',
+  ActorAlign: {START: 'start', CENTER: 'center', END: 'end'},
+  AnimationMode: {EASE_OUT_QUAD: 'ease-out-quad'},
   Orientation: {HORIZONTAL: 0, VERTICAL: 1},
   EventType: {KEY_PRESS: 'key', BUTTON_PRESS: 'press', TOUCH_BEGIN: 'touch',
     MOTION: 'motion', ENTER: 'enter', LEAVE: 'leave'},
@@ -165,7 +168,7 @@ const Clutter = {
   KEY_Escape: 'Escape', KEY_Down: 'Down', KEY_Up: 'Up', KEY_Left: 'Left', KEY_Right: 'Right',
 };
 const St = {
-  BoxLayout: Actor, Bin: Actor, Label, Icon: Actor, ScrollView,
+  Widget: Actor, Button: Actor, BoxLayout: Actor, Bin: Actor, Label, Icon: Actor, ScrollView,
   Side: {TOP: 'top', BOTTOM: 'bottom', LEFT: 'left', RIGHT: 'right'},
   DirectionType: {TAB_FORWARD: 'tab-forward'},
   PolicyType: {NEVER: 'never', AUTOMATIC: 'automatic'},
@@ -177,6 +180,7 @@ stage.focus = null;
 stage.get_key_focus = () => stage.focus;
 stage.get_event_actor = event => event.target;
 let wayland = false;
+let buttonLayout = {left_buttons: [], right_buttons: ['close']};
 const loadMenu = version => {
   const shellVersion = parseInt(version);
   class BoxLayout extends Actor {
@@ -196,8 +200,10 @@ const loadMenu = version => {
   return new Function('Main', 'Clutter', 'St', 'PopupMenu', 'BoxPointer',
     'global', 'Pango', 'Config', 'Meta', `${source}\nreturn WindowPreviewMenu;`)(Main, Clutter,
     {...St, BoxLayout}, {PopupMenu: Popup, PopupBaseMenuItem: Actor, PopupMenuManager: Manager},
-    {PopupAnimation: {FULL: 'full'}}, {stage}, Pango, {PACKAGE_VERSION: version},
-    {is_wayland_compositor: () => wayland});
+    {PopupAnimation: {FULL: 'full'}}, {stage, get_current_time: () => 4321}, Pango,
+    {PACKAGE_VERSION: version},
+    {is_wayland_compositor: () => wayland, ButtonFunction: {CLOSE: 'close'},
+      prefs_get_button_layout: () => buttonLayout});
 };
 const WindowPreviewMenu = loadMenu('49.0');
 const event = (type, target = null, key = null, coords = [0, 0], state = 0) => ({
@@ -210,10 +216,15 @@ class Window extends Signals {
   constructor(id, params = {}) {
     super();
     Object.assign(this, {id, title: `Window ${id}`, minimized: false, skip_taskbar: false,
+      canClose: true, deletedAt: [], transients: [], workspace: null,
       actor: new Actor({width: 1600, height: 900})}, params);
   }
   get_title() { return this.title; }
   get_compositor_private() { return this.actor; }
+  can_close() { return this.canClose; }
+  delete(time) { this.deletedAt.push(time); }
+  foreach_transient(callback) { for (const transient of this.transients) callback(transient); }
+  get_workspace() { return this.workspace; }
   unminimize() { assert.fail('opening a thumbnail must never restore its window'); }
   show() { assert.fail('a thumbnail must never show the compositor source'); }
 }
@@ -490,6 +501,80 @@ for (const failingMethod of ['get_compositor_private', 'get_size', 'connect']) {
 }
 
 assert.ok(clones.every(clone => clone.destroyCount === 1), 'all compositor clones are released');
+
+// Close button hover/focus reveal, click isolation, multi-window retention,
+// transient deletion, and close-confirmation dialog activation.
+{
+  const modalOne = new Window('modal-1');
+  const modalTwo = new Window('modal-2');
+  const ws = new Signals();
+  const winA = new Window('close-a', {transients: [modalOne, modalTwo], workspace: ws});
+  const winB = new Window('close-b', {workspace: ws});
+  const uncloseable = new Window('locked', {canClose: false});
+  const closeFixture = fixture([winA, winB, uncloseable]);
+  assert.equal(closeFixture.menu.popup('bottom'), true);
+
+  const rowA = closeFixture.menu._rows.get(winA);
+  const rowB = closeFixture.menu._rows.get(winB);
+  const rowLocked = closeFixture.menu._rows.get(uncloseable);
+  assert.equal(rowA.closeButton.x_align, 'end', 'close button sits at top-right by default');
+  assert.equal(rowA.closeButton.y_align, 'start');
+  assert.equal(rowA.closeButton.opacity, 0, 'close button starts hidden until hover or focus');
+  assert.equal(rowA.closeButton.visible, true);
+  assert.equal(rowLocked.closeButton.visible, false, 'non-closeable windows hide the close button');
+  assert.equal(rowLocked.closeButton.reactive, false);
+
+  rowA.item.emit('enter-event', {});
+  assert.equal(rowA.closeButton.opacity, 255, 'hovering a preview row reveals its close button');
+  assert.equal(rowB.closeButton.opacity, 0, 'other rows keep their close buttons hidden');
+  rowA.item.emit('leave-event', {get_related: () => rowA.closeButton});
+  assert.equal(rowA.closeButton.opacity, 255, 'moving onto the close button retains visibility');
+  rowA.closeButton.emit('leave-event', {get_related: () => null});
+  assert.equal(rowA.closeButton.opacity, 0, 'leaving the preview row hides its close button');
+
+  stage.focus = rowB.item;
+  rowB.item.emit('key-focus-in');
+  assert.equal(rowB.closeButton.opacity, 255, 'keyboard focus also reveals the close button');
+  stage.focus = applicationFocus;
+  rowB.item.emit('key-focus-out');
+  assert.equal(rowB.closeButton.opacity, 0);
+
+  // Clicking the close button closes only that window (transients first) and
+  // keeps the preview chooser open while other windows remain.
+  rowA.item.activate({target: rowA.closeButton});
+  assert.equal(closeFixture.menu.isOpen, true, 'close-button press never triggers PopupMenu item close');
+  assert.deepEqual(closeFixture.selected, [], 'activations targeting the close button never select the row');
+  rowA.closeButton.emit('clicked');
+  assert.deepEqual(modalTwo.deletedAt, [4321], 'most-modal transient closes first');
+  assert.deepEqual(modalOne.deletedAt, [4321]);
+  assert.deepEqual(winA.deletedAt, [4321], 'target window receives Meta.Window.delete');
+  assert.equal(closeFixture.menu.isOpen, true, 'chooser stays open while window closes');
+  assert.deepEqual(closeFixture.selected, []);
+  winA.emit('unmanaged');
+  assert.equal(closeFixture.menu._rows.has(winA), false);
+  assert.equal(closeFixture.menu.isOpen, true, 'chooser stays open for remaining windows');
+  assert.equal(ws.signals.size, 0, 'unmanaged row releases its workspace confirmation listener');
+
+  // If closing a window spawns a transient confirmation dialog, activate it.
+  rowB.closeButton.emit('clicked');
+  assert.equal(ws.signals.size, 1);
+  const confirmDialog = {get_transient_for: () => winB};
+  ws.emit('window-added', confirmDialog);
+  assert.equal(closeFixture.menu.isOpen, false, 'confirmation dialog dismisses the chooser');
+  assert.deepEqual(closeFixture.selected, [winB], 'confirmation dialog activates the parent window');
+  assert.equal(ws.signals.size, 0, 'confirmation handling releases workspace listener');
+  closeFixture.menu.destroy();
+
+  // Left titlebar close layout places the preview close button at top-left.
+  buttonLayout = {left_buttons: ['close'], right_buttons: []};
+  const leftClose = fixture([new Window('left-layout')]);
+  leftClose.menu.popup();
+  const leftRow = [...leftClose.menu._rows.values()][0];
+  assert.equal(leftRow.closeButton.x_align, 'start');
+  leftClose.menu.destroy();
+  buttonLayout = {left_buttons: [], right_buttons: ['close']};
+}
+
 assert.equal(Main.uiGroup.children.length, 0, 'no menu actor survives destruction');
 assert.equal(stage.signals.size, 0, 'no stage dismissal listener survives destruction');
 assert.equal(Main.layoutManager.tracked.size, 0, 'no popup input rectangle survives destruction');

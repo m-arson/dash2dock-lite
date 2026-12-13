@@ -135,7 +135,25 @@ for (const scale of [1, 2]) {
 
     state.pointer = edgePointer;
     autoHide._onEnterEvent();
-    assert.equal(dock._hidden, false, `${label}: entering the actual edge reveals normally`);
+    assert.equal(dock._hidden, true, `${label}: brief edge contact does not reveal immediately`);
+    h.advance(100);
+    assert.equal(dock._hidden, true, `${label}: dock stays hidden before edge dwell completes`);
+    autoHide._onLeaveEvent();
+    assert.equal(state.jobs.size, 0, `${label}: leaving the edge cancels the pending reveal timer`);
+    h.advance(300);
+    assert.equal(dock._hidden, true, `${label}: cancelled edge contact never reveals late`);
+
+    // Missed leave-event (e.g. click grab) also aborts if pointer moved away.
+    state.pointer = edgePointer;
+    autoHide._onEnterEvent();
+    state.pointer = nearPointer;
+    h.advance(250);
+    assert.equal(dock._hidden, true, `${label}: departed pointer cannot reveal after dwell delay`);
+
+    state.pointer = edgePointer;
+    autoHide._onEnterEvent();
+    h.advance(220);
+    assert.equal(dock._hidden, false, `${label}: sustained edge dwell reveals normally`);
     assert.equal(autoHide._shown, true, `${label}: edge reveal updates autohide state`);
 
     extension.pressure_sense = true;

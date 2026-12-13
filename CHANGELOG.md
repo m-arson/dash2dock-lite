@@ -2,6 +2,12 @@
 
 Extension versions refer to `metadata.json`. This fork's current behavior is documented in [README.md](README.md); older entries describe their releases and may have been superseded.
 
+## Version 119
+
+* Add a hover- and focus-revealed close (`×`) button on each mini window preview thumbnail, matching Dash to Dock and respecting the titlebar button side. Clicking it closes that window (and any closeable modal transients) while keeping the chooser open when other windows remain; if a close confirmation dialog opens, the chooser activates the parent window.
+* Reduce accidental dock unhiding at the screen edge: scope `DockDwell` to the centered dock's span outside panel mode, require a 220ms edge dwell (cancelled on pointer exit or active-window interaction) when pressure sense is off, integrate Mutter's native `Layout.PressureBarrier` / `Meta.Barrier` when pressure sense is enabled, and ignore edge/pressure reveals while the primary mouse button (left click) is held (e.g., drag-selecting text to the bottom edge).
+* Reduce accidental hover magnification near visible icons: tighten resting hover detection from `struts + 20px` to the actual dock background and icon hit bounds (with 4px inter-icon hysteresis only while zoomed), and require a 110ms hover dwell before icons magnify and rise while preserving immediate click and scroll targeting.
+
 ## Version 118
 
 * Match the window preview chooser's nonmodal behavior on right-click app menus and custom launcher menus: hovering another dock icon dismisses the menu and magnifies that icon immediately, and moving away into empty space unzooms and dismisses without forcing an action.

@@ -26,6 +26,17 @@
   border-radius: 6px;
 }
 
+.d2dl-window-preview-close {
+  width: 24px;
+  height: 24px;
+  padding: 2px;
+  margin: 4px;
+}
+
+.d2dl-window-preview-close StIcon {
+  icon-size: 14px;
+}
+
 .d2dl-window-preview-title {
   font-size: 0.9em;
 }
